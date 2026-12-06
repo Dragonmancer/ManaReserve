@@ -120,7 +120,7 @@ local function buildOptions()
  local function label(s,x,y) local f=options:CreateFontString(nil,'OVERLAY','GameFontNormal'); f:SetPoint('TOPLEFT',x,y); f:SetText(s); return f end
  local function button(s,x,y,w,fn) local b=CreateFrame('Button',nil,options,'UIPanelButtonTemplate'); b:SetSize(w,24); b:SetPoint('TOPLEFT',x,y); b:SetText(s); b:SetScript('OnClick',fn); return b end
  local function edit(x,y,w) local e=CreateFrame('EditBox',nil,options,'InputBoxTemplate'); e:SetSize(w,24); e:SetPoint('TOPLEFT',x,y); e:SetAutoFocus(false); e:SetScript('OnEscapePressed',e.ClearFocus); return e end
- label('Mana Reserve 1.1.11',20,-20); button('Close',450,-12,70,function() options:Hide() end)
+ label('Mana Reserve 1.1.12',20,-20); button('Close',450,-12,70,function() options:Hide() end)
  local layout=options:CreateFontString(nil,'OVERLAY','GameFontNormal'); layout:SetPoint('TOP',options,'TOP',0,-44); layout:SetText('')
  label('Display',20,-70)
  label('Orientation',90,-92); label('Quantity position',295,-92)
@@ -149,32 +149,68 @@ local function buildOptions()
  local paddingLabel=label('Backdrop padding',375,-435); fields.backdropPadding=edit(380,-453,85); settingTooltip('Backdrop padding','backdropPadding',paddingLabel,fields.backdropPadding)
  button('Apply values',20,-487,130,function() for k,e in pairs(fields) do db[k]=tonumber(e:GetText()) or db[k]; e:ClearFocus() end; local p=normalize(db); for k,v in pairs(p) do db[k]=v end; apply() end)
  local swatches={}
- local function colorControl(title,prefix,x,y)
+ -- Independent RGBA editor: no Blizzard ColorPickerFrame callbacks or addon dependencies.
+ local picker=CreateFrame('Frame',nil,options,'BackdropTemplate')
+ picker:SetSize(380,340); picker:SetPoint('CENTER'); picker:SetFrameStrata('FULLSCREEN_DIALOG'); picker:EnableMouse(true); picker:SetClampedToScreen(true)
+ picker:SetBackdrop({bgFile='Interface\\DialogFrame\\UI-DialogBox-Background',edgeFile='Interface\\DialogFrame\\UI-DialogBox-Border',edgeSize=24,insets={left=5,right=5,top=5,bottom=5}}); picker:Hide()
+ local function plabel(text,x,y)
+  local f=picker:CreateFontString(nil,'OVERLAY','GameFontNormal'); f:SetPoint('TOPLEFT',x,y); f:SetText(text); return f
+ end
+ local function pedit(x,y,w)
+  local e=CreateFrame('EditBox',nil,picker,'InputBoxTemplate'); e:SetSize(w,24); e:SetPoint('TOPLEFT',x,y); e:SetAutoFocus(false); e:SetScript('OnEscapePressed',function() picker:Hide() end); return e
+ end
+ local function pbutton(text,x,y,w,fn)
+  local b=CreateFrame('Button',nil,picker,'UIPanelButtonTemplate'); b:SetSize(w,24); b:SetPoint('TOPLEFT',x,y); b:SetText(text); b:SetScript('OnClick',fn); return b
+ end
+ local heading=plabel('',20,-18); local sliders,edits={},{}; local values={0,0,0,1}; local busy=false; local target,prefix
+ local preview=picker:CreateTexture(nil,'ARTWORK'); preview:SetPoint('TOPLEFT',24,-205); preview:SetSize(92,40)
+ local base=picker:CreateTexture(nil,'BACKGROUND',nil,1); base:SetAllPoints(preview); base:SetColorTexture(.4,.4,.4,1)
+ local hex=pedit(155,-220,180); plabel('Hex (RRGGBBAA)',150,-201)
+ local status=plabel('',24,-258)
+ local function byte(v) return math.floor(v*255+.5) end
+ local function redraw()
+  busy=true
+  for i=1,4 do sliders[i]:SetValue(values[i]); edits[i]:SetText(tostring(i==4 and math.floor(values[i]*100+.5) or byte(values[i]))) end
+  hex:SetText(string.format('%02X%02X%02X%02X',byte(values[1]),byte(values[2]),byte(values[3]),byte(values[4])))
+  preview:SetColorTexture(unpack(values)); status:SetText(''); busy=false
+ end
+ local function readFields()
+  local nextValues={}
+  for i=1,4 do local n=tonumber(edits[i]:GetText()); local max=i==4 and 100 or 255; if not n or n<0 or n>max then status:SetText('Enter RGB 0-255 and opacity 0-100.'); return false end; nextValues[i]=n/max end
+  values=nextValues; redraw(); return true
+ end
+ local function readHex()
+  local h=hex:GetText():gsub('^#',''); if (#h~=6 and #h~=8) or h:find('[^%x]') then status:SetText('Enter 6 or 8 hexadecimal digits.'); return false end
+  for i=1,#h/2 do values[i]=tonumber(h:sub(i*2-1,i*2),16)/255 end; redraw(); return true
+ end
+ local dirty=nil
+ for i,name in ipairs({'Red','Green','Blue','Opacity %'}) do
+  local idx=i; local y=-55-(i-1)*36; plabel(name,24,y)
+  local slider=CreateFrame('Slider',nil,picker,'OptionsSliderTemplate'); slider:SetPoint('TOPLEFT',112,y+2); slider:SetSize(145,18); slider:SetMinMaxValues(0,1); slider:SetValueStep(1/255); sliders[i]=slider
+  local e=pedit(280,y+4,68); edits[i]=e
+  slider:SetScript('OnValueChanged',function(_,v) if not busy then values[idx]=v; dirty=nil; redraw() end end)
+  e:SetScript('OnTextChanged',function(_,user) if user and not busy then dirty='fields' end end)
+  e:SetScript('OnEnterPressed',function(self) if readFields() then dirty=nil; self:ClearFocus() end end)
+ end
+ hex:SetScript('OnTextChanged',function(_,user) if user and not busy then dirty='hex' end end)
+ hex:SetScript('OnEnterPressed',function(self) if readHex() then dirty=nil; self:ClearFocus() end end)
+ pbutton('Okay',190,-290,78,function()
+  if dirty=='hex' and not readHex() then return end
+  if dirty=='fields' and not readFields() then return end
+  if db~=target then picker:Hide(); return end
+  target[prefix..'R'],target[prefix..'G'],target[prefix..'B'],target[prefix..'Alpha']=unpack(values)
+  picker:Hide(); refresh(); sync()
+ end)
+ pbutton('Cancel',278,-290,78,function() picker:Hide() end)
+ local function colorControl(title,key,x,y)
   label(title,x,y)
   local sw=button('',x,y-20,48,function()
-   local target=db; local rk,gk,bk=prefix..'R',prefix..'G',prefix..'B'
-   local ak=prefix..'Alpha'
-   local oldR,oldG,oldB,oldA=target[rk],target[gk],target[bk],target[ak]
-   local picker=ColorPickerFrame
-   local modern=picker.SetupColorPickerAndShow
-   local function update(r,g,b,a) target[rk],target[gk],target[bk],target[ak]=r,g,b,a; if db==target then refresh(); sync() end end
-   local function changed()
-    local r,g,b=picker:GetColorRGB()
-    local a=target[ak]
-    if modern and picker.GetColorAlpha then a=picker:GetColorAlpha()
-    elseif OpacitySliderFrame then a=1-OpacitySliderFrame:GetValue() end
-    update(r,g,b,a)
-   end
-   local function cancel() update(oldR,oldG,oldB,oldA) end
-   if modern then
-    picker:SetupColorPickerAndShow({r=oldR,g=oldG,b=oldB,opacity=oldA,hasOpacity=true,swatchFunc=changed,opacityFunc=changed,cancelFunc=cancel})
-   else
-    picker:Hide(); picker.func=changed; picker.opacityFunc=changed; picker.cancelFunc=cancel; picker.hasOpacity=true; picker.opacity=1-oldA; picker.previousValues={oldR,oldG,oldB,1-oldA}; picker:SetColorRGB(oldR,oldG,oldB); picker:Show()
-   end
+   target,prefix=db,key; values={db[key..'R'],db[key..'G'],db[key..'B'],db[key..'Alpha']}; dirty=nil
+   heading:SetText(title); redraw(); picker:Show()
   end)
-  local tex=sw:CreateTexture(nil,'OVERLAY'); tex:SetPoint('TOPLEFT',5,-5); tex:SetPoint('BOTTOMRIGHT',-5,5); swatches[prefix]=tex
-
+  local tex=sw:CreateTexture(nil,'OVERLAY'); tex:SetPoint('TOPLEFT',5,-5); tex:SetPoint('BOTTOMRIGHT',-5,5); swatches[key]=tex
  end
+ options:HookScript('OnHide',function() picker:Hide() end)
  colorControl('Conjured Drink Text Color','cyan',20,-389)
  colorControl('Border color','border',205,-389)
  colorControl('Backdrop color','backdrop',375,-389)
